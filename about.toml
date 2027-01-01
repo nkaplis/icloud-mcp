@@ -1,0 +1,27 @@
+# Settings for `cargo about generate`, which writes the third-party licence
+# notices that ship inside every release archive (see release.yml).
+
+# The licences a dependency may be under; the same list as in deny.toml. Where
+# a crate offers a choice, the first one listed here is taken.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+# The platforms release binaries are built for.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+]
+
+# Only what ends up in the binary needs a notice.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true

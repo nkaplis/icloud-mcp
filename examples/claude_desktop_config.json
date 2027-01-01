@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "icloud-calendar": {
+      "command": "/Users/you/.cargo/bin/icloud-mcp",
+      "env": {
+        "ICLOUD_USERNAME": "you@icloud.com",
+        "ICLOUD_MCP_DEFAULT_CALENDAR": "Home"
+      }
+    }
+  }
+}

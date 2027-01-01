@@ -1,0 +1,241 @@
+name: Release
+
+# Pushing a tag such as v1.2.3 builds the binaries, records where they were
+# built (a signed attestation) and publishes a GitHub release with them.
+#
+# Run by hand, or by a pull request that changes this file, it does everything
+# short of publishing: a rehearsal that leaves the archives on the run page.
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+# Nothing may write unless a job says so; only `publish` does.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+
+# No build cache anywhere in this workflow: a release is built from the tagged
+# source and the locked dependencies, and from nothing an earlier run left.
+jobs:
+  prepare:
+    name: check the version and the dependencies, write the notes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30 # most of it is compiling cargo-about
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the check below needs to know what is on main
+      - name: Check the tag against Cargo.toml and main
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
+            echo "::error::could not read the version from Cargo.toml"
+            exit 1
+          }
+          if [[ "$EVENT_NAME" == push && "$REF_TYPE" == tag ]]; then
+            [[ "$REF_NAME" == "v$version" ]] || {
+              echo "::error::the tag is $REF_NAME but Cargo.toml says $version"
+              exit 1
+            }
+            git merge-base --is-ancestor HEAD origin/main || {
+              echo "::error::the tagged commit is not on main"
+              exit 1
+            }
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$version" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Take the release notes from the changelog
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: scripts/release_notes.sh "$VERSION" > release-notes.md
+      # A release must not go out with a known advisory, a yanked or an
+      # unmaintained dependency (the policy is deny.toml).
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+      # The binaries contain other people's code, whose licences ask for a
+      # copy of their terms to travel with it. cargo-about is a build tool
+      # here, installed from crates.io at a fixed version.
+      - name: Write the third-party licence notices
+        run: |
+          rustup update --no-self-update
+          rustup toolchain install
+          cargo install --locked cargo-about@0.9.3 --features cli
+          cargo about generate --locked --fail about.hbs --output-file THIRD-PARTY-LICENSES.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: |
+            release-notes.md
+            THIRD-PARTY-LICENSES.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-15
+            native: true
+          # Built on Apple silicon as well; it cannot run its tests there.
+          - target: x86_64-apple-darwin
+            os: macos-15
+            native: false
+          # Linux binaries are linked statically against musl, so they do not
+          # depend on the C library of the machine they end up on.
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+            native: true
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+            native: true
+    env:
+      TARGET: ${{ matrix.target }}
+      NATIVE: ${{ matrix.native }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain rust-toolchain.toml names, and the target
+        run: |
+          rustup update --no-self-update
+          rustup toolchain install
+          rustup target add "$TARGET"
+      - name: Install the C compiler for musl
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools
+      - name: Test
+        if: matrix.native
+        run: cargo test --locked --target "$TARGET"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: release-files
+      - name: Build
+        run: cargo build --release --locked --target "$TARGET"
+      - name: Package
+        run: |
+          name="icloud-mcp-$VERSION-$TARGET"
+          binary="target/$TARGET/release/icloud-mcp"
+          # Where the binary can run (natively, or under Rosetta), it has to
+          # say it is the version being released.
+          if [[ "$NATIVE" == true ]] || arch -x86_64 /usr/bin/true 2>/dev/null; then
+            said="$("$binary" --version)"
+            [[ "$said" == "icloud-mcp $VERSION" ]] || {
+              echo "::error::the binary says '$said', not 'icloud-mcp $VERSION'"
+              exit 1
+            }
+          fi
+          mkdir -p "dist/$name"
+          cp "$binary" README.md LICENSE CHANGELOG.md release-files/THIRD-PARTY-LICENSES.txt "dist/$name/"
+          # Nothing but the files: macOS would add its extended attributes,
+          # and a hidden `._` companion for every file, which other systems
+          # unpack as clutter. COPYFILE_DISABLE is what turns the latter off.
+          COPYFILE_DISABLE=1 tar --no-xattrs -C dist -czf "dist/$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: icloud-mcp-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0 # already compressed
+
+  # The only job that can write, and it runs no code from the repository: it
+  # takes what the jobs above built and hands it to GitHub.
+  publish:
+    name: publish the release
+    needs: [prepare, build]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Add required reviewers to this environment in the repository settings to
+    # have a person approve each release before it is published.
+    environment: release
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the attestation
+      attestations: write # store it
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: icloud-mcp-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: release-files
+      - name: Write the checksums
+        working-directory: dist
+        run: |
+          count="$(find . -maxdepth 1 -name 'icloud-mcp-*.tar.gz' | wc -l)"
+          [[ "$count" -eq 4 ]] || {
+            echo "::error::expected 4 archives, found $count"
+            exit 1
+          }
+          sha256sum icloud-mcp-*.tar.gz | tee SHA256SUMS
+      # Signed statement that these archives were built by this workflow from
+      # this commit; `gh attestation verify` checks a download against it.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: Create the release as a draft, then publish it
+        run: |
+          # A draft left by a run that failed half-way is replaced; a release
+          # that has been published is never touched.
+          if [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" == true ]]; then
+            gh release delete "$TAG" --yes
+          fi
+          flags=()
+          if [[ "$PRERELEASE" == true ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$TAG" --draft --verify-tag --title "$TAG" \
+            --notes-file release-files/release-notes.md "${flags[@]}" \
+            dist/icloud-mcp-*.tar.gz dist/SHA256SUMS
+          gh release edit "$TAG" --draft=false

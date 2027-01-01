@@ -1,0 +1,5 @@
+[env]
+# Build the TLS library (aws-lc) from the source that Cargo.lock pins, and
+# never link a copy that happens to be installed on the machine: the version
+# in the lockfile is the one the dependency audit checks.
+AWS_LC_SYS_USE_SYSTEM = "0"

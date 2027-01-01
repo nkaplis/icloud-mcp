@@ -1,0 +1,86 @@
+[package]
+name = "icloud-mcp"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "MCP server that exposes your iCloud Calendar (via CalDAV) to Claude and other MCP clients"
+license = "MIT"
+repository = "https://github.com/nkaplis/icloud-mcp"
+keywords = ["mcp", "icloud", "caldav", "calendar", "claude"]
+categories = ["command-line-utilities"]
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+# Only the recurrence engine is used, which needs none of the optional
+# features (and so none of the crate's dependencies). The library is `ical`.
+ical-rs = { version = "0.7.3", default-features = false }
+# The system's time zone database is used when there is one; the bundled copy
+# keeps the binary working where there is not (minimal containers).
+jiff = { version = "1.2", features = ["tzdb-bundle-always"] }
+# The keychain API. The store behind it is chosen per platform below.
+keyring-core = "1.1"
+# `rustls-no-provider` leaves the choice of TLS backend to the `rustls` line
+# below, so that it is made in one place.
+reqwest = { version = "0.13", default-features = false, features = [
+    "rustls-no-provider",
+    "http2",
+    "system-proxy",
+] }
+# Default features are off to leave out the optional `chrono` integration.
+rmcp = { version = "3.17", default-features = false, features = [
+    "base64",
+    "macros",
+    "server",
+    "transport-io",
+] }
+roxmltree = "0.21"
+rpassword = "8"
+# aws-lc is the backend with post-quantum key exchange (X25519MLKEM768), which
+# rustls then offers first. It is C, so building needs a C compiler.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12", "logging"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = "1"
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+zbus-secret-service-keyring-store = { version = "2.1", features = ["crypto-rust"] }
+
+[dev-dependencies]
+rmcp = { version = "3.17", default-features = false, features = ["client"] }
+tokio = { version = "1", features = ["io-util", "net"] }
+wiremock = "0.6"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"
+assigning_clones = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+too_many_lines = "allow"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

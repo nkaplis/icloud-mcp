@@ -1,0 +1,38 @@
+version: 2
+
+# A release has to be a week old before it is proposed, which keeps a freshly
+# published (and possibly compromised) version out. Security updates are not
+# held back by this.
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      rust-minor-and-patch:
+        update-types: [minor, patch]
+
+  # Keeps the commit each action is pinned to, and the release named beside
+  # it, current.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # The Radicale server the end-to-end test runs against.
+  - package-ecosystem: pip
+    directory: /scripts
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      e2e:
+        patterns: ["*"]

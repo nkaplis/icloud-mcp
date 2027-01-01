@@ -1,0 +1,5 @@
+# The CalDAV server the end-to-end test runs against (see e2e_radicale.sh).
+# Regenerate the pinned, hashed list with:
+#   uv pip compile --universal --generate-hashes --python-version 3.12 \
+#     scripts/e2e-requirements.in -o scripts/e2e-requirements.txt
+radicale

@@ -1,0 +1,41 @@
+# Policy for `cargo deny check`. CI runs the licence, source and ban checks on
+# every change (.github/workflows/ci.yml) and the advisory check on a schedule
+# as well (.github/workflows/audit.yml).
+
+[graph]
+# Every platform and feature in the lockfile, not just the one being built.
+all-features = true
+
+[advisories]
+# Vulnerabilities and unsound crates always fail. So does a crate that is no
+# longer maintained, wherever it sits in the tree, and a yanked release.
+unmaintained = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Permissive licences only. A crate offered under several licences passes if
+# any one of them is listed.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+# Two versions of one crate are worth knowing about but not an error.
+multiple-versions = "warn"
+# A dependency on "*" would take whatever is published next.
+wildcards = "deny"
+
+[sources]
+# Crates come from crates.io and nowhere else.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
