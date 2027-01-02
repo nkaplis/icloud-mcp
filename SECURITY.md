@@ -45,3 +45,12 @@ by this repository's release workflow from the tagged commit:
 shasum -a 256 -c SHA256SUMS --ignore-missing
 gh attestation verify icloud-mcp-*.tar.gz --repo nkaplis/icloud-mcp
 ```
+
+From 0.1.1 on, the binary inside is also signed with the maintainer's Developer ID (team
+`J7754952UR`) and notarised by Apple. macOS checks that by itself when a downloaded copy first
+runs; to check it by hand:
+
+```sh
+codesign --verify --strict --check-notarization \
+  --test-requirement='=notarized and certificate leaf[subject.OU] = "J7754952UR"' icloud-mcp
+```

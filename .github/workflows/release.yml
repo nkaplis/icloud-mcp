@@ -1,10 +1,12 @@
 name: Release
 
-# Pushing a tag such as v1.2.3 builds the binaries, records where they were
-# built (a signed attestation) and publishes a GitHub release with them.
+# Pushing a tag such as v1.2.3 builds the binary, signs it with the Developer
+# ID certificate, has Apple notarise it, records where it was built (a signed
+# attestation) and publishes a GitHub release with it.
 #
-# Run by hand, or by a pull request that changes this file, it does everything
-# short of publishing: a rehearsal that leaves the archives on the run page.
+# Run by hand, it does everything short of publishing: a rehearsal, signing
+# included, that leaves the archive on the run page. A pull request that
+# changes this file builds and tests, and stops before the signing.
 on:
   push:
     tags:
@@ -32,6 +34,9 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   RUSTUP_MAX_RETRIES: 10
+  # A release carries one binary, for Macs with Apple silicon. Everything else
+  # builds from source.
+  TARGET: aarch64-apple-darwin
 
 # No build cache anywhere in this workflow: a release is built from the tagged
 # source and the locked dependencies, and from nothing an earlier run left.
@@ -85,7 +90,7 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check
-      # The binaries contain other people's code, whose licences ask for a
+      # The binary contains other people's code, whose licences ask for a
       # copy of their terms to travel with it. cargo-about is a build tool
       # here, installed from crates.io at a fixed version.
       - name: Write the third-party licence notices
@@ -104,31 +109,11 @@ jobs:
           retention-days: 7
 
   build:
-    name: build (${{ matrix.target }})
+    name: build and test
     needs: prepare
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-15
     timeout-minutes: 45
-    strategy:
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            os: macos-15
-            native: true
-          # Built on Apple silicon as well; it cannot run its tests there.
-          - target: x86_64-apple-darwin
-            os: macos-15
-            native: false
-          # Linux binaries are linked statically against musl, so they do not
-          # depend on the C library of the machine they end up on.
-          - target: x86_64-unknown-linux-musl
-            os: ubuntu-24.04
-            native: true
-          - target: aarch64-unknown-linux-musl
-            os: ubuntu-24.04-arm
-            native: true
     env:
-      TARGET: ${{ matrix.target }}
-      NATIVE: ${{ matrix.native }}
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -139,13 +124,7 @@ jobs:
           rustup update --no-self-update
           rustup toolchain install
           rustup target add "$TARGET"
-      - name: Install the C compiler for musl
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends musl-tools
       - name: Test
-        if: matrix.native
         run: cargo test --locked --target "$TARGET"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -153,43 +132,172 @@ jobs:
           path: release-files
       - name: Build
         run: cargo build --release --locked --target "$TARGET"
+      - name: Gather what goes into the archive
+        run: |
+          binary="target/$TARGET/release/icloud-mcp"
+          # The binary has to say it is the version being released.
+          said="$("$binary" --version)"
+          [[ "$said" == "icloud-mcp $VERSION" ]] || {
+            echo "::error::the binary says '$said', not 'icloud-mcp $VERSION'"
+            exit 1
+          }
+          mkdir unsigned
+          cp "$binary" README.md LICENSE CHANGELOG.md release-files/THIRD-PARTY-LICENSES.txt unsigned/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: unsigned/
+          if-no-files-found: error
+          retention-days: 7
+
+  # The only job that sees the Apple credentials. It does not fetch the
+  # repository and never runs the binary: it is handed five files, signs one
+  # of them, has Apple notarise it, and packs them.
+  sign:
+    name: sign, notarise and package
+    needs: [prepare, build]
+    # A pull request is given no secrets, so its rehearsal ends with the build.
+    if: github.event_name != 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 60
+    # The credentials are secrets of this environment (CONTRIBUTING.md lists
+    # them), not of the repository, so no other workflow can ask for them.
+    environment: release
+    permissions: {}
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      # The name macOS knows the program by. The Keychain's "Always Allow" is
+      # remembered under it, so it stays the same from release to release.
+      IDENTIFIER: io.github.nkaplis.icloud-mcp
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+          path: package
+      - name: Check what the build handed over
+        run: |
+          expected=$'CHANGELOG.md\nLICENSE\nREADME.md\nTHIRD-PARTY-LICENSES.txt\nicloud-mcp'
+          files="$(find package -mindepth 1 -type f | sed 's|^package/||' | LC_ALL=C sort)"
+          [[ "$files" == "$expected" && "$(find package -mindepth 1 | wc -l)" -eq 5 ]] || {
+            echo "::error::expected the binary and its four documents, and nothing else"
+            exit 1
+          }
+          [[ "$(lipo -archs package/icloud-mcp)" == arm64 ]] || {
+            echo "::error::the binary is not an arm64 executable"
+            exit 1
+          }
+          # An artifact does not keep file permissions.
+          chmod 755 package/icloud-mcp
+          chmod 644 package/CHANGELOG.md package/LICENSE package/README.md package/THIRD-PARTY-LICENSES.txt
+      - name: Sign the binary with the Developer ID certificate
+        env:
+          CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          [[ -n "$CERTIFICATE_P12" && -n "$CERTIFICATE_PASSWORD" ]] || {
+            echo "::error::the release environment lacks APPLE_CERTIFICATE_P12 or APPLE_CERTIFICATE_PASSWORD"
+            exit 1
+          }
+          umask 077
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          certificate="$RUNNER_TEMP/certificate.p12"
+          # The key lives in a keychain made for this step and deleted with it.
+          trap 'security delete-keychain "$keychain" 2>/dev/null; rm -f "$certificate"' EXIT
+          keychain_password="$(openssl rand -hex 32)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          base64 --decode <<< "$CERTIFICATE_P12" > "$certificate"
+          security import "$certificate" -f pkcs12 -P "$CERTIFICATE_PASSWORD" -k "$keychain" -T /usr/bin/codesign
+          # Without this, using the key would wait for a person to click "Allow".
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          searched=()
+          while IFS= read -r line; do
+            searched+=("$line")
+          done < <(security list-keychains -d user | sed -E 's/^[[:space:]]*"(.*)"$/\1/')
+          security list-keychains -d user -s "$keychain" "${searched[@]}"
+
+          # Exactly one identity, and one macOS itself considers valid: a
+          # certificate that has expired or been revoked is not listed.
+          identity="$(security find-identity -v -p codesigning "$keychain" \
+            | awk '/"Developer ID Application: / { print $2 }')"
+          [[ "$identity" =~ ^[0-9A-F]{40}$ ]] || {
+            echo "::error::APPLE_CERTIFICATE_P12 does not hold exactly one valid Developer ID Application certificate with its key"
+            exit 1
+          }
+          # The hardened runtime and a timestamp from Apple are both required
+          # for notarisation.
+          codesign --force --options runtime --timestamp --identifier "$IDENTIFIER" \
+            --keychain "$keychain" --sign "$identity" package/icloud-mcp
+          codesign --verify --strict --verbose=2 package/icloud-mcp
+      - name: Have Apple notarise it
+        env:
+          API_KEY: ${{ secrets.APPLE_API_KEY }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          [[ -n "$API_KEY" && -n "$API_KEY_ID" && -n "$API_ISSUER_ID" ]] || {
+            echo "::error::the release environment lacks APPLE_API_KEY, APPLE_API_KEY_ID or APPLE_API_ISSUER_ID"
+            exit 1
+          }
+          umask 077
+          key="$RUNNER_TEMP/notary-key.p8"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$API_KEY" > "$key"
+          credentials=(--key "$key" --key-id "$API_KEY_ID" --issuer "$API_ISSUER_ID")
+
+          # The notary service takes an archive, not a bare file.
+          ditto -c -k --keepParent package/icloud-mcp "$RUNNER_TEMP/notarise.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarise.zip" "${credentials[@]}" \
+            --wait --timeout 30m --output-format json > "$RUNNER_TEMP/notary.json" || true
+          submission="$(jq -r '.id // empty' "$RUNNER_TEMP/notary.json")"
+          status="$(jq -r '.status // empty' "$RUNNER_TEMP/notary.json")"
+          echo "The notary service says: ${status:-nothing}"
+          if [[ "$status" != Accepted ]]; then
+            # Apple's log names what it objected to.
+            [[ -z "$submission" ]] || xcrun notarytool log "$submission" "${credentials[@]}" || true
+            echo "::error::Apple did not accept the binary for notarisation"
+            exit 1
+          fi
+
+          # A bare binary has nowhere to carry Apple's ticket, so macOS looks
+          # it up when a downloaded copy first runs. Make sure it is there to
+          # be found; it can take a moment to appear.
+          for _ in 1 2 3 4 5 6; do
+            if codesign --verify --strict --check-notarization --test-requirement="=notarized" package/icloud-mcp; then
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "::error::Apple accepted the binary, but macOS does not find its notarisation"
+          exit 1
       - name: Package
         run: |
           name="icloud-mcp-$VERSION-$TARGET"
-          binary="target/$TARGET/release/icloud-mcp"
-          # Where the binary can run (natively, or under Rosetta), it has to
-          # say it is the version being released.
-          if [[ "$NATIVE" == true ]] || arch -x86_64 /usr/bin/true 2>/dev/null; then
-            said="$("$binary" --version)"
-            [[ "$said" == "icloud-mcp $VERSION" ]] || {
-              echo "::error::the binary says '$said', not 'icloud-mcp $VERSION'"
-              exit 1
-            }
-          fi
-          mkdir -p "dist/$name"
-          cp "$binary" README.md LICENSE CHANGELOG.md release-files/THIRD-PARTY-LICENSES.txt "dist/$name/"
+          mkdir dist
+          mv package "dist/$name"
           # Nothing but the files: macOS would add its extended attributes,
           # and a hidden `._` companion for every file, which other systems
           # unpack as clutter. COPYFILE_DISABLE is what turns the latter off.
           COPYFILE_DISABLE=1 tar --no-xattrs -C dist -czf "dist/$name.tar.gz" "$name"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: icloud-mcp-${{ matrix.target }}
+          name: archive
           path: dist/*.tar.gz
           if-no-files-found: error
           retention-days: 7
           compression-level: 0 # already compressed
 
   # The only job that can write, and it runs no code from the repository: it
-  # takes what the jobs above built and hands it to GitHub.
+  # takes what the jobs above made and hands it to GitHub.
   publish:
     name: publish the release
-    needs: [prepare, build]
+    needs: [prepare, sign]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # Add required reviewers to this environment in the repository settings to
-    # have a person approve each release before it is published.
+    # have a person approve each release before it is signed and published.
     environment: release
     permissions:
       contents: write # create the release
@@ -203,9 +311,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: icloud-mcp-*
+          name: archive
           path: dist
-          merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-files
@@ -214,12 +321,12 @@ jobs:
         working-directory: dist
         run: |
           count="$(find . -maxdepth 1 -name 'icloud-mcp-*.tar.gz' | wc -l)"
-          [[ "$count" -eq 4 ]] || {
-            echo "::error::expected 4 archives, found $count"
+          [[ "$count" -eq 1 ]] || {
+            echo "::error::expected 1 archive, found $count"
             exit 1
           }
           sha256sum icloud-mcp-*.tar.gz | tee SHA256SUMS
-      # Signed statement that these archives were built by this workflow from
+      # Signed statement that this archive was built by this workflow from
       # this commit; `gh attestation verify` checks a download against it.
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:

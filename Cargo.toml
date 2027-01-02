@@ -1,6 +1,6 @@
 [package]
 name = "icloud-mcp"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.89"
 description = "MCP server that exposes your iCloud Calendar (via CalDAV) to Claude and other MCP clients"

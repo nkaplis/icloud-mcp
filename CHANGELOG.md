@@ -3,6 +3,15 @@
 What changed in each release, newest first. The section for a version becomes the notes of
 its GitHub release, so it is written for the people who use the server.
 
+## 0.1.1
+
+The server itself is unchanged; this release changes how it is distributed.
+
+- The macOS binary is signed with a Developer ID and notarised by Apple, so a copy
+  downloaded with a browser starts without its quarantine having to be cleared first.
+- A release now carries one binary, for Macs with Apple silicon. On an Intel Mac or on
+  Linux, build from source as the README describes.
+
 ## 0.1.0
 
 The first public release.

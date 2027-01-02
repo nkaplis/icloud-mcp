@@ -14,13 +14,8 @@ accepted = [
     "Zlib",
 ]
 
-# The platforms release binaries are built for.
-targets = [
-    "aarch64-apple-darwin",
-    "x86_64-apple-darwin",
-    "x86_64-unknown-linux-musl",
-    "aarch64-unknown-linux-musl",
-]
+# The platform the release binary is built for.
+targets = ["aarch64-apple-darwin"]
 
 # Only what ends up in the binary needs a notice.
 ignore-build-dependencies = true

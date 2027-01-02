@@ -34,7 +34,7 @@ answer the invitations you receive.
 
 icloud-mcp runs on macOS and Linux.
 
-**A release binary.** Download the archive for your machine from the
+**A release binary**, for a Mac with Apple silicon. Download the archive from the
 [releases page](https://github.com/nkaplis/icloud-mcp/releases) together with `SHA256SUMS`,
 check it, and put the binary somewhere on your `PATH`:
 
@@ -46,12 +46,12 @@ install icloud-mcp-*/icloud-mcp ~/.local/bin/
 ```
 
 The second check needs the [GitHub CLI](https://cli.github.com); it confirms that the archive
-was built by this repository's release workflow from the tagged source. On macOS, a file
-downloaded with a browser is quarantined and will not start until you clear that:
-`xattr -d com.apple.quarantine ~/.local/bin/icloud-mcp`.
+was built by this repository's release workflow from the tagged source. The binary is signed
+with a Developer ID and notarised by Apple, so macOS starts a downloaded copy as it is; it
+confirms the notarisation with Apple the first time.
 
-**From source.** This needs Rust 1.89 or newer and a C compiler (for the TLS library; see the
-notes below):
+**From source**, on an Intel Mac, on Linux, or if you prefer to. This needs Rust 1.89 or newer
+and a C compiler (for the TLS library; see the notes below):
 
 ```sh
 AWS_LC_SYS_USE_SYSTEM=0 cargo install --locked --git https://github.com/nkaplis/icloud-mcp
@@ -75,8 +75,8 @@ in `.cargo/config.toml`, which `cargo install --git` does not read.
    ```
 
    `check` prints the calendars that were found. The first run may trigger a macOS Keychain
-   prompt; choose *Always Allow*. macOS ties that permission to the binary, so expect the
-   prompt again after installing a new version. On Linux the password is kept in the Secret
+   prompt; choose *Always Allow*. macOS ties that permission to the binary, and may ask
+   again after a new version is installed. On Linux the password is kept in the Secret
    Service (GNOME Keyring, KWallet and the like).
 
    If you would rather not use the keychain, or the machine has none, set
